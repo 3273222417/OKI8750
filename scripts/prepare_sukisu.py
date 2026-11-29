@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from sukisu_layout import build_inputs
+from sukisu_avc_compat import compatibility_updates
 
 
 def set_config(text, name, value):
@@ -58,6 +59,7 @@ def prepare(workspace, susfs, version, count, ref, tag):
     for key in ("KSU_RELEASE_VER", "RELEASE_COMMITS", "KSU_GITHUB_VER", "GITHUB_COMMITS"):
         source = re.sub(rf"^{key}\s*:=.*$", f"{key} :=", source, flags=re.M)
     source = "\n".join(line for line in source.split("\n") if "fetch --unshallow" not in line)
+    avc_updates = compatibility_updates(common, kernel) if layout.unity else []
 
     driver_make = makefile.read_text(encoding="utf-8")
     driver_config = kconfig.read_text(encoding="utf-8")
@@ -93,7 +95,7 @@ def prepare(workspace, susfs, version, count, ref, tag):
 
     if not link.is_symlink():
         link.symlink_to("../../KernelSU/kernel", target_is_directory=True)
-    for path, text in ((build, source), (config, defconfig), (makefile, driver_make), (kconfig, driver_config)):
+    for path, text in [(build, source), (config, defconfig), (makefile, driver_make), (kconfig, driver_config)] + avc_updates:
         path.write_text(text, encoding="utf-8", newline="\n")
 
 

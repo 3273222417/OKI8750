@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Adapt the validated SUSFS kernel hooks to SukiSU-Nova builtin.
 
-Evidence: SukiSU-Nova/SukiSU-Nova builtin 4bec532dd447e2852aa8932afa768255350c103a
-and cctv18/susfs4oki oki-android15-6.6 c7f303f504b36d25b9a2e753edde7cd927f47e4f.
-The latter's 50_add patch uses a static key where Nova exports a bool, and a
-one-argument void read hook where Nova exports a three-argument int hook.
+Reviewed layouts: legacy builtin 4bec532dd447e2852aa8932afa768255350c103a
+and unity builtin dc687a3c61674c1a096b04378e31b557a5f6652c. The legacy
+layout needs bool/buffer ABI adaptation, while the unity layout already uses
+the typed static key and fd-only read hook supplied by the SUSFS patch.
 
 Run AFTER applying the SUSFS kernel patch: adapt_sukisu_susfs.py common KernelSU
-Only four kernel files are changed; the Nova checkout remains untouched. Every
+At most four kernel files are changed; the Nova checkout remains untouched. Every
 input is validated before any file is written. This is deliberately a narrow
 adapter, not a general C rewriter: unknown/partially patched layouts fail closed.
 """

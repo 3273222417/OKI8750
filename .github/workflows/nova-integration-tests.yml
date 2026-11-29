@@ -1,0 +1,35 @@
+name: Nova 集成脚本回归检查
+
+on:
+  push:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 检查 Python 与 Bash 集成脚本
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv
+          .venv/bin/python -m pip install PyYAML
+          .venv/bin/python -m unittest discover -s tests -v
+          for script in scripts/*.sh local/builder_*.sh; do
+            bash -n "$script"
+          done
