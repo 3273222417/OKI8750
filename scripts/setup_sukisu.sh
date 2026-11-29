@@ -203,6 +203,14 @@ else
 fi
 
 fetch_source_branch "$SOURCE_REMOTE" "$BRANCH"
+# A blobless clone can have two promisor remotes with diverged object sets.
+# Only the selected source can supply its missing blobs; trying GitHub first
+# for a Forgejo-only object produces misleading "not our ref" errors.
+while IFS= read -r remote; do
+  if [[ "$remote" != "$SOURCE_REMOTE" ]]; then
+    git -C "$WORKSPACE/KernelSU" config "remote.$remote.promisor" false
+  fi
+done < <(git -C "$WORKSPACE/KernelSU" remote)
 if [[ "$BRANCH" == main ]]; then
   COMMIT="$MAIN_COMMIT"
 else

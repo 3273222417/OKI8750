@@ -355,12 +355,16 @@ class SharedIntegrationContractTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", script)
         for flag in ("CONFIG_KSU=y", "CONFIG_HEADERS_INSTALL=y", "CONFIG_KSU_SUSFS=y", "CONFIG_KPM=y"):
             self.assertIn(flag, script)
-        for artifact in ("out/usr/include/linux/unistd.h", "out/drivers/kernelsu/preinit/runner.elf", "out/arch/arm64/boot/Image"):
+        for artifact in ("out/usr/include/linux/unistd.h", "out/arch/arm64/boot/Image"):
             self.assertIn("test -s " + artifact, script)
-        self.assertIn("out/drivers/kernelsu/.ksu_main.o.cmd", script)
-        self.assertIn("out/drivers/kernelsu/core/.init.o.cmd", script)
+        helper = read("scripts/verify_sukisu_build.py")
+        self.assertIn("verify_sukisu_build.py", script)
+        self.assertIn("core/.init.o.cmd", helper)
+        self.assertIn(".ksu_main.o.cmd", helper)
+        self.assertIn("preinit/runner.elf", helper)
+        self.assertIn("preinit/runner/runner_xxd.h", helper)
         self.assertIn('CI_VERSION="${SUKISU_CI_VERSION_CODE:-${KSUVER:-}}"', script)
-        self.assertIn("-DKSU_VERSION=$CI_VERSION([[:space:]]|$)", script)
+        self.assertIn("-DKSU_VERSION={version}", helper)
 
     def test_zram_module_package_is_kernel_matched(self):
         script = read("scripts/package_zram_module.sh")

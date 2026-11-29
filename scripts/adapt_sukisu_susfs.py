@@ -53,23 +53,42 @@ def one_match(pattern, text, label, c_source=True):
     return matches[0]
 
 
-def check_function(text, name, args, label, expected_count=1):
-    pattern = rf"^[ \t]*int\s+{name}\s*\(([^()]*)\)\s*\{{"
+def parameter_types(args):
+    # Parameter names are not part of the C ABI. Upstream renamed filename to
+    # filename_ptr without changing the pointer type passed by the kernel.
+    return [compact(re.sub(r"\b[A-Za-z_]\w*\s*$", "", item.strip()))
+            for item in args.split(",")]
+
+
+def check_function(text, name, args, label, expected_count=1, returns="int"):
+    pattern = rf"^[ \t]*{returns}\s+{name}\s*\(([^()]*)\)\s*\{{"
     matches = list(re.finditer(pattern, code_only(text), re.MULTILINE))
-    wanted = compact(args)
-    if sum(compact(m[1]) == wanted for m in matches) != expected_count:
+    wanted = parameter_types(args)
+    if sum(parameter_types(m[1]) == wanted for m in matches) != expected_count:
         raise AdaptationError(f"{label}: unsupported definition of {name}")
 
 
 def validate_nova(ksu_root):
     """Validate definitions, rather than assuming a branch name implies an ABI."""
     kernel = ksu_root / "kernel"
+    entry = kernel / "Kbuild"
+    unity = entry.is_file() and re.search(
+        r"^kernelsu-y\s*:=\s*core/init[.]o\s*$", read_source(entry), re.M)
     sucompat = read_source(kernel / "feature/sucompat.c")
-    one_match(r"^bool\s+ksu_su_compat_enabled\s+__read_mostly\s*=\s*true\s*;",
-              sucompat, "Nova bool definition")
-    if re.search(r"DEFINE_STATIC_KEY_\w+\s*\(\s*ksu_su_compat_enabled\s*\)",
-                 code_only(sucompat)):
-        raise AdaptationError("Nova now exports a static key; this bool adapter must not run")
+    if unity:
+        # All supported OKI builders target 6.6, where the current SUSFS
+        # branch exports the typed static key. Its bool definition is an
+        # inactive fallback for upstream's pre-4.3 kernel ports.
+        one_match(r"^DEFINE_STATIC_KEY_TRUE\s*\(\s*ksu_su_compat_enabled\s*\)\s*;",
+                  sucompat, "Nova static-key definition")
+        bool_abi = "static-key"
+    else:
+        one_match(r"^bool\s+ksu_su_compat_enabled\s+__read_mostly\s*=\s*true\s*;",
+                  sucompat, "Nova bool definition")
+        if re.search(r"DEFINE_STATIC_KEY_\w+\s*\(\s*ksu_su_compat_enabled\s*\)",
+                     code_only(sucompat)):
+            raise AdaptationError("Nova now exports a static key; this bool adapter must not run")
+        bool_abi = "bool"
     check_function(sucompat, "ksu_handle_faccessat",
                    "int *dfd, struct filename **filename, int *mode, int *__unused_flags",
                    "Nova faccessat ABI")
@@ -77,19 +96,31 @@ def validate_nova(ksu_root):
                    "Nova stat ABI")
     check_function(sucompat, "ksu_handle_execveat",
                    "int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags",
-                   "Nova execveat ABI", expected_count=2)
+                   "Nova execveat ABI", expected_count=1 if unity else 2)
 
-    ksud = read_source(kernel / "runtime/ksud.c")
-    check_function(ksud, READ_SYMBOL, READ_ARGS, "Nova read ABI")
+    if unity:
+        manifest = read_source(kernel / "core/unity.h")
+        for include in ("runtime/ksud_integration.c", "hook/setuid_hook.c"):
+            one_match(rf'^#include[ \t]+"{re.escape(include)}"[ \t]*\r?$',
+                      manifest, f"Nova active unity source {include}", c_source=False)
+        ksud = read_source(kernel / "runtime/ksud_integration.c")
+        check_function(ksud, READ_SYMBOL, "unsigned int fd", "Nova read ABI", returns="void")
+        read_abi = "fd-only"
+        lsm = read_source(kernel / "hook/setuid_hook.c")
+    else:
+        ksud = read_source(kernel / "runtime/ksud.c")
+        check_function(ksud, READ_SYMBOL, READ_ARGS, "Nova read ABI")
+        read_abi = "buffer"
+        lsm = read_source(kernel / "hook/lsm_hook.c")
     for symbol in ("ksu_is_init_rc_hook_enabled", "ksu_is_input_hook_enabled"):
         one_match(rf"DEFINE_STATIC_KEY_TRUE\s*\(\s*{symbol}\s*\)\s*;",
                   ksud, f"Nova {symbol}")
-    lsm = read_source(kernel / "hook/lsm_hook.c")
     check_function(lsm, "ksu_handle_setresuid", "uid_t ruid, uid_t euid, uid_t suid",
                    "Nova setresuid ABI")
     kconfig = read_source(kernel / "Kconfig")
     for config in ("KSU_SUSFS", "KSU_SUSFS_PRIORITY_UID_FILTER"):
         one_match(rf"^config[ \t]+{config}[ \t]*\r?$", kconfig, f"Nova {config}", c_source=False)
+    return bool_abi, read_abi
 
 
 def apply_replacements(text, replacements):
@@ -98,7 +129,7 @@ def apply_replacements(text, replacements):
     return text
 
 
-def adapt_bool(text, label):
+def adapt_bool(text, label, bool_abi="bool"):
     declaration = one_match(
         r"\bextern\s+(struct\s+static_key_true|bool)\s+ksu_su_compat_enabled\s*;",
         text, f"{label} bool declaration")
@@ -112,6 +143,12 @@ def adapt_bool(text, label):
     old_call = call[1] is not None
     if old_declaration != old_call:
         raise AdaptationError(f"{label}: partially adapted {BOOL_SYMBOL}; refusing mixed ABI")
+    if bool_abi == "static-key":
+        if not old_call:
+            raise AdaptationError(f"{label}: static-key Nova requires the unmodified SUSFS static-key hook")
+        return text
+    if bool_abi != "bool":
+        raise AdaptationError(f"{label}: unsupported compat ABI {bool_abi}")
     if not old_call:
         return text
     return apply_replacements(text, [
@@ -120,7 +157,7 @@ def adapt_bool(text, label):
     ])
 
 
-def adapt_read(text):
+def adapt_read(text, read_abi="buffer"):
     label = READ_FILE
     declaration = one_match(
         r"\bextern\s+(?:__attribute__\s*\(\(\s*cold\s*\)\)\s+)?"
@@ -157,6 +194,12 @@ def adapt_read(text):
         raise AdaptationError(f"{label}: unexpected additional {READ_SYMBOL} reference")
     if bool(compact(call[1]) == "fd") != old:
         raise AdaptationError(f"{label}: declaration/call ABI mismatch")
+    if read_abi == "fd-only":
+        if not old:
+            raise AdaptationError(f"{label}: fd-only Nova read hook requires void(unsigned int)")
+        return text
+    if read_abi != "buffer":
+        raise AdaptationError(f"{label}: unsupported read ABI {read_abi}")
     if not old:
         return text
     return apply_replacements(text, [
@@ -166,15 +209,15 @@ def adapt_read(text):
 
 
 def adapt_tree(common, ksu_root, check=False):
-    validate_nova(ksu_root)
+    bool_abi, read_abi = validate_nova(ksu_root)
     planned = {}
     for relative in BOOL_FILES:
         path = common / relative
         old = read_source(path)
-        planned[path] = (old, adapt_bool(old, relative))
+        planned[path] = (old, adapt_bool(old, relative, bool_abi))
     path = common / READ_FILE
     old = read_source(path)
-    planned[path] = (old, adapt_read(old))
+    planned[path] = (old, adapt_read(old, read_abi))
     changes = [path for path, (old, new) in planned.items() if old != new]
     if not check:
         # No writes occur until every file and source ABI has been accepted.

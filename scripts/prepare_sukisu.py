@@ -5,6 +5,8 @@ import argparse
 import re
 from pathlib import Path
 
+from sukisu_layout import build_inputs
+
 
 def set_config(text, name, value):
     text = re.sub(rf"^(?:{name}=.*|# {name} is not set)\n?", "", text, flags=re.M)
@@ -15,22 +17,23 @@ def set_config(text, name, value):
 def prepare(workspace, susfs, version, count, ref, tag):
     common = workspace / "common"
     kernel = workspace / "KernelSU" / "kernel"
-    build = kernel / ("Makefile" if susfs else "Kbuild")
+    layout = build_inputs(kernel)
+    build = layout.version
     config = common / "arch/arm64/configs/gki_defconfig"
     makefile = common / "drivers/Makefile"
     kconfig = common / "drivers/Kconfig"
-    for path in (build, kernel / "Kconfig", config, makefile, kconfig):
+    for path in (build, layout.manager, kernel / "Kconfig", config, makefile, kconfig):
         if not path.is_file():
             raise ValueError(f"required source file missing: {path}")
     source = build.read_text(encoding="utf-8")
-    if not re.search(r"^KSU_PACKAGE_NAME\s*\?=\s*com\.sukisu\.nova$", source, re.M):
-        raise ValueError("checkout is not the expected SukiSU-Nova source")
+    identity = layout.manager.read_text(encoding="utf-8")
+    if not re.search(r"^KSU_PACKAGE_NAME[ \t]*(?:\?=|:=|=)[ \t]*com\.sukisu\.nova[ \t]*(?:#.*)?$", identity, re.M):
+        raise ValueError(f"checkout is not the expected SukiSU-Nova source: {layout.manager}")
     if susfs and not re.search(r"^config KSU_SUSFS$", (kernel / "Kconfig").read_text(), re.M):
         raise ValueError("SUSFS requires the Nova builtin source, not main")
 
-    # Keep the actual checked-out source SHA in KSU_VERSION_FULL. Resolve the
-    # version once from the complete current main history (also used by Nova's manager),
-    # never from BakaSU's +30700 formula or live HTTP calls during make.
+    # Stamp the resolved CI identity into the active version file, not the
+    # wrapper Makefile. Do not change Manager package/signature constants.
     replacements = {
         "REPO_BRANCH": ref,
         "LOCAL_COUNT": str(count),
@@ -103,7 +106,7 @@ def main():
     parser.add_argument("--ref", required=True)
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
-    if args.version <= 30000 or args.count <= 0:
+    if args.version < 30000 or args.count <= 0:
         parser.error("version/count must come from complete main history")
     if not re.fullmatch(r"[0-9a-f]{40}", args.ref) or not re.fullmatch(r"[0-9A-Za-z._+-]+", args.tag):
         parser.error("invalid version reference/tag")

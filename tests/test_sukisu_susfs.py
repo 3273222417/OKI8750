@@ -175,6 +175,54 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(adapter.AdaptationError):
             adapter.adapt_tree(self.common, self.ksu)
 
+    def unity_source(self):
+        # The old source had two conditional definitions; the new unity file
+        # has one definition plus a forward declaration.
+        text = SUCOMPAT
+        last = text.rfind("int ksu_handle_execveat(")
+        self.put(self.ksu / "kernel/feature/sucompat.c",
+                 text[:last].replace("bool ksu_su_compat_enabled __read_mostly = true;",
+                                     "DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);"))
+        self.put(self.ksu / "kernel/Kbuild", "kernelsu-y := core/init.o\n")
+        self.put(self.ksu / "kernel/core/unity.h",
+                 '#include "runtime/ksud_integration.c"\n#include "hook/setuid_hook.c"\n')
+        self.put(self.ksu / "kernel/runtime/ksud_integration.c",
+                 "DEFINE_STATIC_KEY_TRUE(ksu_is_init_rc_hook_enabled);\n"
+                 "DEFINE_STATIC_KEY_TRUE(ksu_is_input_hook_enabled);\n"
+                 "void ksu_handle_sys_read(unsigned int fd) { }\n")
+        self.put(self.ksu / "kernel/hook/setuid_hook.c",
+                 "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid) { return 0; }\n")
+
+    def test_unity_keeps_existing_fd_only_read_hook(self):
+        self.unity_source()
+        path = self.ksu / "kernel/feature/sucompat.c"
+        self.put(path, path.read_text().replace("**filename,", "**filename_ptr,"))
+        self.assertEqual([], adapter.adapt_tree(self.common, self.ksu))
+        self.assertEqual(READ, (self.common / adapter.READ_FILE).read_text())
+        self.assertEqual([], adapter.adapt_tree(self.common, self.ksu))
+
+    def test_unity_rejects_stale_buffer_adaptation(self):
+        self.unity_source()
+        self.put(self.common / adapter.READ_FILE, adapter.adapt_read(READ))
+        before = self.snapshot()
+        with self.assertRaises(adapter.AdaptationError):
+            adapter.adapt_tree(self.common, self.ksu)
+        self.assertEqual(before, self.snapshot())
+
+    def test_unity_requires_the_actual_read_definition(self):
+        self.unity_source()
+        self.put(self.ksu / "kernel/runtime/ksud_integration.c", KSUD)
+        with self.assertRaises(adapter.AdaptationError):
+            adapter.adapt_tree(self.common, self.ksu)
+
+    def test_unity_rejects_old_bool_adaptation(self):
+        self.unity_source()
+        self.put(self.common / adapter.BOOL_FILES[0], adapter.adapt_bool(BOOL, "fixture"))
+        before = self.snapshot()
+        with self.assertRaises(adapter.AdaptationError):
+            adapter.adapt_tree(self.common, self.ksu)
+        self.assertEqual(before, self.snapshot())
+
 
 if __name__ == "__main__":
     unittest.main()
