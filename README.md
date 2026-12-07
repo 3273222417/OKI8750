@@ -26,7 +26,7 @@
 | `baseband_guard` | `false` |
 | 其他选项 | 保持默认 |
 
-`sukisu` 每次构建都会刷新 [SukiSU-Nova 官方 GitHub](https://github.com/SukiSU-Nova/SukiSU-Nova) 的 `main`，并读取官方 CNB `manager-ci` manifest 及 APK。只有当 manifest 的 target commit 能在官方 GitHub 或历史 CI 镜像中验证为 `main` 的祖先，且 APK versionCode 已从当前 CI 元数据解析出来时才会继续；源码 checkout、Manager APK 和内核版本均绑定到这个 target。仓库迁移期间如果 target 仍只存在于旧镜像，脚本会自动切换到该镜像，而不会把新 Manager 错配到不同源码；源码 SHA、Manager 版本和 APK 地址都会写入 `sukisu-source.txt`。开启 SUSFS 时使用同一来源的 `builtin` 分支提交。流程会上传当前 Manager APK、SUSFS 模块和（默认开启的）NoMount 模块。
+`sukisu` 每次构建都会刷新 [SukiSU-Nova 官方 GitHub](https://github.com/SukiSU-Nova/SukiSU-Nova) 的 `main`，从官方 Forgejo `manager-ci` 元数据解析当前发布地址。目前 APK 发布在 [Codeberg](https://codeberg.org/zako_nya/SukiSU/releases/tag/manager-ci)，不再使用被冻结的 CNB 仓库。解析器支持已验证的 Forgejo/Codeberg、GitHub Release 和 CNB manifest 格式：只跟随官方元数据中的受支持发布链接，并要求镜像与官方版本、精确 commit 一致；官方元数据临时不可用时可使用独立配置的 Codeberg Release。永久失效的 HTTP 403/404 不作为 CI 发布延迟反复等待。只有当 target commit 能在官方 GitHub 或历史 CI 镜像中验证为 `main` 的祖先，且发布标题与 APK 文件名版本一致时才会继续；APK 还会验证大小、ZIP 完整性和发布方提供的 SHA256（若有）。源码 SHA、Manager 版本、实际 API/下载地址和 APK SHA256 都写入 `sukisu-source.txt`。开启 SUSFS 时使用同一来源的 `builtin` 分支提交。普通 CI 滚动升级无需更改版本号；未知提供方或不兼容接口变更仍需人工适配，脚本不会静默混用旧 APK 或跳过源码/身份校验。
 
 Nova 管理器显示的完整版本固定为 `v$(VERSION_TAG)-by.贝利亚大王`，例如 `v3.0.0-by.贝利亚大王`；数字版号仍跟随当前 CI versionCode。
 

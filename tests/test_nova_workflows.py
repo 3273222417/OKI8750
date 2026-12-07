@@ -278,8 +278,8 @@ class SharedIntegrationContractTests(unittest.TestCase):
         env = dict(re.findall(r"^([A-Z_]+)=([^\n]+)$", read("scripts/sukisu_sources.env"), re.M))
         self.assertEqual("https://github.com/SukiSU-Nova/SukiSU-Nova.git", env["SUKISU_REPOSITORY"])
         self.assertEqual("https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git", env["SUKISU_REPOSITORY_FALLBACK"])
-        self.assertEqual("https://cnb.cool/sukisu-nova/Release/-/tree/manager-ci", env["SUKISU_CI_RELEASE_URL"])
-        self.assertEqual("https://cnb.cool/sukisu-nova/Release/-/git/raw/manager-ci/manifest.json", env["SUKISU_CI_MANIFEST_URL"])
+        self.assertEqual("https://codeberg.org/zako_nya/SukiSU/releases/tag/manager-ci", env["SUKISU_CI_RELEASE_URL"])
+        self.assertNotIn("SUKISU_CI_MANIFEST_URL", env)
         self.assertEqual("manager-ci", env["SUKISU_CI_TAG"])
         self.assertRegex(env["SUKISU_CI_MAX_ATTEMPTS"], r"^[1-9][0-9]*$")
         self.assertRegex(env["SUKISU_CI_RETRY_SECONDS"], r"^[1-9][0-9]*$")
@@ -299,19 +299,19 @@ class SharedIntegrationContractTests(unittest.TestCase):
     def test_dynamic_ci_accepts_metadata_only_release_and_previous_main_commit(self):
         setup = read("scripts/setup_sukisu.sh")
         helper = read("scripts/extract_manager_assets.py")
-        self.assertIn('manager_release_url="$SUKISU_CI_RELEASE_URL"', setup)
+        self.assertIn("manager_release_url=\"$(jq -r '.release_url'", setup)
         env = dict(re.findall(r"^([A-Z_]+)=([^\n]+)$", read("scripts/sukisu_sources.env"), re.M))
         self.assertEqual(
-            "https://cnb.cool/sukisu-nova/Release/-/tree/manager-ci",
+            "https://codeberg.org/zako_nya/SukiSU/releases/tag/manager-ci",
             env["SUKISU_CI_FALLBACK_RELEASE_URL"],
         )
-        self.assertIn('SUKISU_CI_MANIFEST_URL', setup)
+        self.assertIn('resolve_sukisu_ci.py', setup)
         self.assertIn('select_target_source', setup)
         self.assertIn('/-/git/raw/', helper)
         self.assertIn('merge-base --is-ancestor', setup)
         self.assertIn('MAIN_COMMIT="$manager_target"', setup)
         self.assertIn('COMMIT="$MAIN_COMMIT"', setup)
-        self.assertIn('extract_manager_assets.py', setup)
+        self.assertIn('verify_manager_apk.py', setup)
         self.assertIn('refresh_main() {', setup)
 
     def test_manager_asset_parser_prefers_arm64_and_rejects_debug_links(self):

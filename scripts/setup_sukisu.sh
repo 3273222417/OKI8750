@@ -87,37 +87,8 @@ refresh_main() {
   git -C "$WORKSPACE/KernelSU" cat-file -e "$CURRENT_MAIN_COMMIT^{commit}" || return 1
 }
 
-extract_manifest_target() {
-  jq -r '.body // empty' | sed -nE 's/.*Commit:[[:space:]]*`([0-9a-f]{40})`.*/\1/p' | head -n 1
-}
-
-extract_manager_version() {
-  local name="$1"
-  if [[ "$name" =~ _([0-9]+)(-([a-z0-9-]+))?-release\.apk$ ]]; then
-    printf '%s\n' "${BASH_REMATCH[1]}"
-  fi
-}
-
-release_json=''
-assets=''
-manager_version=''
-manager_tag=''
-manager_target=''
-manager_release_url="$SUKISU_CI_RELEASE_URL"
-target_count=''
-target_is_ancestor=false
-
+RELEASE_JSON="$WORKSPACE/manager-ci.json"
 for attempt in $(seq 1 "$SUKISU_CI_MAX_ATTEMPTS"); do
-  release_json=''
-  manifest_json=''
-  assets=''
-  manager_version=''
-  manager_tag=''
-  manager_target=''
-  manager_release_url="$SUKISU_CI_RELEASE_URL"
-  target_count=''
-  target_is_ancestor=false
-
   if ! refresh_main; then
     if [[ "$attempt" -eq "$SUKISU_CI_MAX_ATTEMPTS" ]]; then
       echo "Unable to refresh SukiSU-Nova main after $attempt attempts" >&2
@@ -128,78 +99,44 @@ for attempt in $(seq 1 "$SUKISU_CI_MAX_ATTEMPTS"); do
     continue
   fi
 
-  # CNB publishes a manifest containing the manager target commit and direct
-  # /-/git/raw APK URLs. The Forgejo response is retained for older CI builds.
-  manifest_json="$(curl -fsSL --retry 3 --retry-delay 2 --max-time 45 \
-    -H 'Cache-Control: no-cache' "$SUKISU_CI_MANIFEST_URL")" || manifest_json=''
-  release_json=''
-
-  manager_tag="$(jq -r '.tag_name // empty' <<<"$manifest_json" 2>/dev/null || true)"
-  manager_target="$(extract_manifest_target <<<"$manifest_json")"
-  manager_version="$(jq -r '.name // empty' <<<"$manifest_json" 2>/dev/null | sed -nE 's/.*\(([0-9]+)\).*/\1/p' | head -n 1)"
-  assets="$(jq -r '[.assets[]? | select(.name | test("release[.]apk$"; "i")) | select(.name | test("arm64-v8a|universal"; "i")) | select(.name | test("debug|spoofed"; "i") | not) | [.name, .browser_download_url] | @tsv] | .[]' <<<"$manifest_json" 2>/dev/null | sort -t $'\t' -k1,1 || true)"
-
-  if [[ -z "$manager_target" || -z "$assets" ]]; then
-    release_json="$(curl -fsSL --retry 3 --retry-delay 2 --max-time 45 \
-      -H 'Cache-Control: no-cache' "$SUKISU_CI_API/releases/tags/$SUKISU_CI_TAG")" || release_json=''
-  fi
-  if [[ -z "$manager_target" && -n "$release_json" ]]; then
-    manager_tag="$(jq -r '.tag_name // empty' <<<"$release_json")"
-    manager_target="$(jq -r '.target_commitish // empty' <<<"$release_json")"
-    manager_version="$(jq -r '.name // empty' <<<"$release_json" 2>/dev/null | sed -nE 's/.*\(([0-9]+)\).*/\1/p' | head -n 1)"
-  fi
-  if [[ -z "$assets" && -n "$release_json" ]]; then
-    assets="$(jq -r '[.assets[]? | select(.name | test("release[.]apk$"; "i")) | select(.name | test("arm64-v8a|universal"; "i")) | select(.name | test("debug|spoofed"; "i") | not) | [.name, .browser_download_url] | @tsv] | .[]' <<<"$release_json" 2>/dev/null | sort -t $'\t' -k1,1 || true)"
-  fi
-
-  first_name="$(head -n 1 <<<"$assets" | cut -f1)"
-  parsed_version="$(extract_manager_version "$first_name")"
-  [[ "$parsed_version" =~ ^[0-9]+$ ]] && manager_version="$parsed_version"
-
-  if [[ -z "$assets" ]]; then
-    fallback_html="$(curl -fsSL --retry 3 --retry-delay 2 --max-time 45 \
-      -H 'Cache-Control: no-cache' "$SUKISU_CI_FALLBACK_RELEASE_URL")" || fallback_html=''
-    if [[ -n "$fallback_html" ]]; then
-      if [[ ! "$manager_version" =~ ^[0-9]+$ ]]; then
-        manager_version="$(sed -nE 's/.*Manager CI \(([0-9]+)\).*/\1/p' <<<"$fallback_html" | head -n 1)"
-      fi
-      assets="$(printf '%s' "$fallback_html" | \
-        python3 "$SCRIPT_DIR/extract_manager_assets.py" "$SUKISU_CI_FALLBACK_RELEASE_URL" "${manager_version:-0}")"
-      manager_release_url="$SUKISU_CI_FALLBACK_RELEASE_URL"
-      first_name="$(head -n 1 <<<"$assets" | cut -f1)"
-      parsed_version="$(extract_manager_version "$first_name")"
-      [[ "$parsed_version" =~ ^[0-9]+$ ]] && manager_version="$parsed_version"
+  # Resolve a single consistent release through the current official link.
+  # Permanent 403/invalid endpoints fail explicitly instead of waiting for a
+  # CI build that cannot repair a frozen publishing repository.
+  if python3 "$SCRIPT_DIR/resolve_sukisu_ci.py" \
+    --anchor-url "$SUKISU_CI_API/releases/tags/$SUKISU_CI_TAG" \
+    --fallback-release-url "$SUKISU_CI_FALLBACK_RELEASE_URL" \
+    --tag "$SUKISU_CI_TAG" --output "$RELEASE_JSON"; then
+    manager_target="$(jq -r '.target' "$RELEASE_JSON")"
+    manager_version="$(jq -r '.version' "$RELEASE_JSON")"
+    manager_release_url="$(jq -r '.release_url' "$RELEASE_JSON")"
+    manager_asset_name="$(jq -r '.asset.name' "$RELEASE_JSON")"
+    manager_asset_url="$(jq -r '.asset.url' "$RELEASE_JSON")"
+    if select_target_source "$manager_target"; then
+      MAIN_COMMIT="$manager_target"
+      COUNT="$(git -C "$WORKSPACE/KernelSU" rev-list --count "$manager_target")"
+      VERSION="$manager_version"
+      break
+    fi
+    echo "Published CI $manager_version target $manager_target is not present in a supported main history" >&2
+  else
+    resolver_status=$?
+    if [[ "$resolver_status" -ne 2 ]]; then
+      exit "$resolver_status"
     fi
   fi
-
-  if [[ "$manager_target" =~ ^[0-9a-f]{40}$ ]] && select_target_source "$manager_target"; then
-    target_count="$(git -C "$WORKSPACE/KernelSU" rev-list --count "$manager_target")"
-    target_is_ancestor=true
-  fi
-
-  # The manager version is authoritative for the numeric code; the source SHA
-  # and complete history count are still recorded for reproducible provenance.
-  if [[ "$target_is_ancestor" == true && "$manager_version" =~ ^[0-9]+$ && \
-      "$manager_version" -ge "$SUKISU_VERSION_BASE" && -n "$assets" ]]; then
-    MAIN_COMMIT="$manager_target"
-    COUNT="$target_count"
-    VERSION="$manager_version"
-    break
-  fi
   if [[ "$attempt" -eq "$SUKISU_CI_MAX_ATTEMPTS" ]]; then
-    printf 'SukiSU-Nova manager-ci is not ready for current main=%s (release target=%s, manager version=%s)\n' \
-      "$CURRENT_MAIN_COMMIT" "$manager_target" "${manager_version:-unknown}" >&2
+    echo "Unable to pair a published SukiSU-Nova manager-ci release with its source after $attempt attempts" >&2
     exit 1
   fi
-  echo "manager-ci is ${manager_version:-unavailable}, current main is $CURRENT_MAIN_COMMIT; waiting for the matching CI build ($attempt/$SUKISU_CI_MAX_ATTEMPTS)"
+  echo "Transient release/source synchronization failure; retrying ($attempt/$SUKISU_CI_MAX_ATTEMPTS)" >&2
   sleep "$SUKISU_CI_RETRY_SECONDS"
 done
 
-manager_name="$(head -n 1 <<<"$assets" | cut -f1)"
+manager_name="$manager_asset_name"
 if [[ "$manager_name" =~ _v?([0-9]+[.][0-9]+[.][0-9]+)(-[^_]+)?_${manager_version}- ]]; then
   manager_name="${BASH_REMATCH[1]}"
 else
-  manager_name="$manager_tag"
+  manager_name="$SUKISU_CI_TAG"
 fi
 
 fetch_source_branch "$SOURCE_REMOTE" "$BRANCH"
@@ -227,18 +164,20 @@ python3 "$SCRIPT_DIR/prepare_sukisu.py" "$WORKSPACE" --susfs "$SUSFS" \
   --version "$VERSION" --count "$COUNT" --ref "$MAIN_COMMIT" --tag "$manager_name"
 
 mkdir -p "$WORKSPACE/manager-artifacts"
-manager_asset_line="$(head -n 1 <<<"$assets")"
-IFS=$'\t' read -r manager_asset_name manager_asset_url <<< "$manager_asset_line"
 test -n "$manager_asset_name" && test -n "$manager_asset_url"
 curl -fsSL --retry 3 --max-time 300 \
-  -o "$WORKSPACE/manager-artifacts/$manager_asset_name" "$manager_asset_url"
-test -n "$(find "$WORKSPACE/manager-artifacts" -type f -name '*release.apk' -print -quit)"
+  -o "$WORKSPACE/manager-artifacts/$manager_asset_name.part" "$manager_asset_url"
+mv "$WORKSPACE/manager-artifacts/$manager_asset_name.part" "$WORKSPACE/manager-artifacts/$manager_asset_name"
+python3 "$SCRIPT_DIR/verify_manager_apk.py" "$WORKSPACE/manager-artifacts/$manager_asset_name" "$RELEASE_JSON"
 
 SOURCE_URL="$(git -C "$WORKSPACE/KernelSU" remote get-url "$SOURCE_REMOTE")"
 printf 'SukiSU-Nova: branch=%s commit=%s main=%s version=%s manager=%s\n' "$BRANCH" "$COMMIT" "$MAIN_COMMIT" "$VERSION" "$manager_name"
 printf 'source=%s\nbranch=%s\ncommit=%s\nversion_source=%s\nKSUVER=%s\nci_release=%s\nci_target=%s\nmanager_version=%s\nmanager_name=%s\nmanager_release_page=%s\nmanager_asset=%s\n' \
   "$SOURCE_URL" "$BRANCH" "$COMMIT" "$MAIN_COMMIT" "$VERSION" "$SUKISU_CI_RELEASE_URL" "$manager_target" "$manager_version" "$manager_name" "$manager_release_url" "$manager_asset_url" \
   > "$WORKSPACE/sukisu-source.txt"
+printf 'manager_metadata=%s\nmanager_sha256=%s\n' \
+  "$(jq -r '.metadata_url' "$RELEASE_JSON")" \
+  "$(sha256sum "$WORKSPACE/manager-artifacts/$manager_asset_name" | cut -d ' ' -f 1)" >> "$WORKSPACE/sukisu-source.txt"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf 'KSUVER=%s\nSUKISU_CI_VERSION_CODE=%s\nSUKISU_MAIN_COMMIT=%s\nSUKISU_BUILTIN_COMMIT=%s\nSUKISU_COMMIT=%s\nSUKISU_BRANCH=%s\n' \
     "$VERSION" "$VERSION" "$MAIN_COMMIT" "$BUILTIN_COMMIT" "$COMMIT" "$BRANCH" >> "$GITHUB_ENV"
